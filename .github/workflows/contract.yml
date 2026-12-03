@@ -43,6 +43,15 @@ jobs:
           trap 'cat "$RUNNER_TEMP/browser-console.log"' EXIT
           curl -fsS --retry 12 --retry-all-errors --retry-delay 1 http://127.0.0.1:8765/api/contract >/dev/null
           python tests/contract_browser.py
+      - name: Verify the approval-to-follow-up journey
+        env:
+          PGDATABASE: helix_approval
+        run: |
+          set -euo pipefail
+          createdb helix_approval
+          for migration in db/*.sql; do psql -X -v ON_ERROR_STOP=1 -f "$migration"; done
+          psql -X -v ON_ERROR_STOP=1 -f fixtures/contract.sql
+          python tests/approval_journey.py
       - uses: actions/upload-artifact@v4
         with:
           name: console-previews

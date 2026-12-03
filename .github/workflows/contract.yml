@@ -18,7 +18,7 @@ jobs:
       PGPASSWORD: fixture
     steps:
       - uses: actions/checkout@v4
-      - run: python -m pip install 'psycopg[binary]==3.2.9'
+      - run: python -m pip install 'psycopg[binary]==3.3.9'
       - name: Exercise persistent contract API
         run: |
           set -euo pipefail

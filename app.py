@@ -144,6 +144,24 @@ class Console(BaseHTTPRequestHandler):
         self.reply(200, result)
 
 
+def client_invoice_pack(db):
+    """Return the frozen invoice evidence only to a customer of every billed site."""
+    rows = db.execute('''select i.id, i.created_at, i.total_pence,
+            line->>'name' site, (line->>'total_pence')::bigint amount,
+            h.areas, h.client_note note, h.published_at published
+        from contract_invoice i cross join lateral jsonb_array_elements(i.lines) line
+        join handover_snapshot h on h.id=(line->>'snapshot_id')::uuid
+          and h.site_id=(line->>'site_id')::uuid and h.work_order_id=(line->>'work_order_id')::uuid
+        join site_member m on m.site_id=h.site_id and m.principal=app_principal() and m.role='customer'
+        where i.contract_id=%s order by site''', (CONTRACT,)).fetchall()
+    if len(rows) != 3:
+        return None
+    first = rows[0]
+    return {'reference': str(first['id'])[:8].upper(), 'created': first['created_at'],
+            'total_pence': first['total_pence'],
+            'sites': [{key: row[key] for key in ('site','amount','areas','note','published')} for row in rows]}
+
+
 class ClientView(BaseHTTPRequestHandler):
     reply = Console.reply
 
@@ -170,7 +188,8 @@ class ClientView(BaseHTTPRequestHandler):
                             from handover_read(%s)''', (site['job'],)).fetchone()
                         if report:
                             reports.append({'site':site['name'], **report})
-            self.reply(200, {'site_count':len(members), 'reports':sorted(reports, key=lambda item:item['published'], reverse=True)})
+                pack = client_invoice_pack(db)
+            self.reply(200, {'invoice_pack': pack, 'site_count':len(members), 'reports':sorted(reports, key=lambda item:item['published'], reverse=True)})
         except psycopg.Error:
             self.reply(503, {'error':'Updates temporarily unavailable.'})
 

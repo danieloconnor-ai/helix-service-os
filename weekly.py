@@ -47,7 +47,11 @@ def report(db, contract, start):
     proposals = recommend(counts)
     for item in proposals:
         item['records'] = evidence[item['source']]
-    return dict(start=start.isoformat(),end=(end-timedelta(days=1)).isoformat(),counts=counts,proposals=proposals)
+    volumes={}
+    for table,stamp,keys in [('quote_revision','created_at',['surveys_changed']),('acceptance','created_at',['quotes_stale']),('handover_snapshot','published_at',['handovers_partial','handovers_blank_note'])]:
+        activity=db.execute(f'select count(*) n from {table} e join contract_site c on c.site_id=e.site_id where c.contract_id=%s and e.{stamp}>=%s and e.{stamp}<%s',(contract,*window)).fetchone()['n']
+        volumes.update({key:activity for key in keys})
+    return dict(volumes=volumes,start=start.isoformat(),end=(end-timedelta(days=1)).isoformat(),counts=counts,proposals=proposals)
 
 
 def close_weeks(db,contract,today):
@@ -74,8 +78,66 @@ def review_loop(contract):
         sleep(60)
 
 
+CHANGES = {
+    'surveys_changed': ('Area only', 'Surveyor confirms all additional floors have been measured before saving.'),
+    'quotes_stale': ('Manual refresh after a stale acceptance', 'A stale acceptance opens the latest quote for another review.'),
+    'handovers_partial': ('Scope list only', 'The handover sheet prompts the supervisor to record the next visit for unfinished areas.'),
+    'handovers_blank_note': ('Client note optional', 'A client readiness note is required before handover publication.'),
+}
+
+
+def now():
+    return datetime.now(LONDON)
+
+
+def compare_weeks(baseline, following):
+    for name,value in [('baseline',baseline),('following',following)]:
+        if name=='following' and value is None:
+            continue
+        if isinstance(value,bool) or not isinstance(value,int):
+            raise TypeError(f'{name} must be an integer count')
+        if value < 0:
+            raise ValueError(f'{name} must be nonnegative')
+    if following is None:
+        return {'status':'pending','delta':None,'direction':None}
+    delta = following - baseline
+    return {'status':'complete','delta':delta,'direction':'lower' if delta<0 else 'higher' if delta>0 else 'equal'}
+
+
+def active(db,contract):
+    return [row['source'] for row in db.execute('select source from improvement_approval where contract_id=%s order by source',(contract,))]
+
+
+def approve(db,contract,source,week):
+    if not isinstance(source,str) or source not in CHANGES or not isinstance(week,str):
+        raise ValueError('Choose a recommendation from a closed review.')
+    db.execute('select id from service_contract where id=%s for update',(contract,))
+    if not db.execute("select bool_and(exists(select 1 from site_member m where m.site_id=c.site_id and m.principal=app_principal() and m.role='staff')) ok from contract_site c where contract_id=%s",(contract,)).fetchone()['ok']:
+        raise ValueError('Operator access required.')
+    stamp = now()
+    latest = db.execute('select week_start,report from weekly_review where contract_id=%s and week_start < %s order by week_start desc limit 1',(contract,monday(stamp.date()))).fetchone()
+    if not latest or latest['week_start'].isoformat()!=week or not any(p['source']==source for p in latest['report']['proposals']):
+        raise ValueError('Refresh and choose a recommendation from the last closed week.')
+    db.execute('insert into improvement_approval values (%s,%s,%s,%s,app_principal(),%s,%s,%s) on conflict do nothing',(contract,source,latest['week_start'],stamp,monday(stamp.date())+WEEK,*CHANGES[source]))
+
+
+def changes(db,contract,current):
+    rows=db.execute('''select a.source,a.baseline_week,a.follow_week,a.approved_at,a.approved_by,a.before_text,a.after_text,
+        b.report baseline,f.report following from improvement_approval a
+        join weekly_review b on (b.contract_id,b.week_start)=(a.contract_id,a.baseline_week)
+        left join weekly_review f on (f.contract_id,f.week_start)=(a.contract_id,a.follow_week) and f.week_start < %s
+        where a.contract_id=%s order by a.approved_at desc''',(current,contract)).fetchall()
+    for row in rows:
+        key=row['source']; baseline=row.pop('baseline'); following=row.pop('following')
+        row['baseline_count']=baseline['counts'][key]
+        row['following_count']=following['counts'][key] if following else None
+        row['comparison']=compare_weeks(row['baseline_count'],row['following_count'])
+        row['volumes']=[period.get('volumes',{}).get(key) if period else None for period in [baseline,following]]
+    return rows
+
+
 def dashboard(db,contract):
-    current = monday(datetime.now(LONDON).date())
+    current = monday(now().date())
     live = report(db,contract,current)
     last = db.execute('select report from weekly_review where contract_id=%s and week_start < %s order by week_start desc limit 1',(contract,current)).fetchone()
-    return {'live':live,'previous':last['report'] if last else None}
+    return {'live':live,'previous':last['report'] if last else None,'changes':changes(db,contract,current),'options':CHANGES}

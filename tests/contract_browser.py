@@ -40,6 +40,7 @@ with sync_playwright() as p:
         page.get_by_role('button',name='Publish handover').click()
         expect(page.locator('#ledger .site').filter(has_text=site)).to_contain_text('Handover published')
         expect(client.locator('#count')).to_have_text(f'{index+1} / 3 sites signed off',timeout=15000)
+        assert client.request.get('http://127.0.0.1:8766/api/handovers').json()['invoice_pack'] is None
         client.reload()
         expect(client.locator('article h3')).to_have_text(list(reversed(order[:index+1])))
         expect(client.locator('article').first).to_contain_text(notes[index])
@@ -59,4 +60,15 @@ with sync_playwright() as p:
         page.set_viewport_size({'width':width,'height':height})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=out/(name+'.png'),full_page=True)
+    expect(client.locator('#packTotal')).to_have_text('£9,966.00',timeout=15000)
+    client.reload()
+    expect(client.locator('.entry h3 span')).to_have_text(['£1,140.00','£2,208.00','£6,618.00'])
+    expect(client.locator('.entry .areas li')).to_have_count(7)
+    for name,note in zip(order,notes):
+        expect(client.locator('.entry').filter(has_text=name)).to_contain_text(note)
+    for width,height,device in [(390,844,'mobile'),(1440,960,'desktop')]:
+        client.set_viewport_size({'width':width,'height':height})
+        assert client.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        client.screenshot(path=out/f'invoice-pack-{device}.png',full_page=True)
+    client.pdf(path=out/'helix-evidence-pack.pdf',prefer_css_page_size=True,print_background=True)
     browser.close()

@@ -1,5 +1,6 @@
 """Loopback-only, single-operator demonstration on a fictional PostgreSQL dataset."""
 import json
+import weekly
 from threading import Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,7 +62,7 @@ def mutate(db, data):
         riverside = next(r for r in rows if r['name'] == 'Riverside Works')
         if str(riverside['revision']) != data.get('revision'):
             raise ValueError('The scope has changed. Refresh before revising it.')
-        db.execute('select create_revision(%s,gross_pence) from helix_quote_amounts(126500,%s,4250,2000)', (riverside['id'], sqm))
+        db.execute('insert into survey_change(revision_id,extra_sqm) select create_revision(%s,gross_pence),%s from helix_quote_amounts(126500,%s,4250,2000)', (riverside['id'], sqm, sqm))
         db.execute('update service_contract set extra_sqm=%s where id=%s', (sqm, CONTRACT))
     elif action == 'accept':
         if contract['extra_sqm'] is None or data.get('revisions') != [str(r['revision']) for r in rows]:
@@ -106,6 +107,16 @@ class Console(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == '/':
             return self.reply(200, Path(__file__).with_name('docs').joinpath('index.html').read_bytes(), 'text/html; charset=utf-8')
+        if path == '/weekly':
+            return self.reply(200, Path(__file__).with_name('docs').joinpath('weekly.html').read_bytes(), 'text/html; charset=utf-8')
+        if path == '/api/weekly':
+            try:
+                with psycopg.connect(row_factory=dict_row) as db:
+                    db.execute('set transaction isolation level repeatable read read only')
+                    result = weekly.dashboard(db,CONTRACT)
+                return self.reply(200,result)
+            except psycopg.Error:
+                return self.reply(503,{'error':'Weekly report unavailable.'})
         if path != '/api/contract':
             return self.reply(404, {})
         self.transaction(None)
@@ -195,6 +206,7 @@ class ClientView(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
+    Thread(target=weekly.review_loop,args=(CONTRACT,),daemon=True).start()
     client = ThreadingHTTPServer(('127.0.0.1', 8766), ClientView)
     Thread(target=client.serve_forever, daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1', 8765), Console).serve_forever()

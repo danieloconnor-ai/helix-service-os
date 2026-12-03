@@ -1,0 +1,31 @@
+name: Contract console
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: fixture
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install 'psycopg[binary]==3.2.9'
+      - name: Exercise persistent contract API
+        run: |
+          set -euo pipefail
+          for migration in db/*.sql; do psql -X -v ON_ERROR_STOP=1 -f "$migration"; done
+          psql -X -v ON_ERROR_STOP=1 -f fixtures/contract.sql
+          python app.py > "$RUNNER_TEMP/console.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/console.log"' EXIT
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 1 http://127.0.0.1:8765/api/contract >/dev/null
+          python tests/contract_http.py
+          test "$(psql -XAtqc 'select count(*) from contract_invoice')" = 1

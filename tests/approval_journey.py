@@ -48,6 +48,8 @@ with sync_playwright() as p:
     page.goto(ROOT+'/weekly');page.get_by_role('button',name='Last closed week').click()
     proposal=page.locator('article').filter(has_text='no client note')
     expect(proposal).to_contain_text('2 published updates')
+    proposal.locator('summary').click()
+    capture('approval-decision')
     proposal.get_by_role('button',name='Approve change').click()
     expect(page.locator('.change')).to_contain_text('Pending')
     headers={'Origin':ROOT}

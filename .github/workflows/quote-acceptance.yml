@@ -22,6 +22,8 @@ jobs:
         run: |
           psql -X -v ON_ERROR_STOP=1 -f db/001_quote_acceptance.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/quote_acceptance.sql
+          psql -X -v ON_ERROR_STOP=1 -f db/002_handover.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/handover.sql
       - name: Concurrent acceptance by 24 independent sessions
         shell: bash
         run: |
@@ -40,3 +42,4 @@ jobs:
           test "$(grep -h '^accepted|' "$RUNNER_TEMP"/result-* | wc -l)" -eq 1
           test "$(grep -h '^already_accepted|' "$RUNNER_TEMP"/result-* | wc -l)" -eq 23
           test "$(psql -XAtqc 'SELECT count(*) FROM work_order')" -eq 1
+

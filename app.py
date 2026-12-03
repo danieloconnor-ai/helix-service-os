@@ -44,7 +44,7 @@ def state(db):
     rows = sites(db)
     for row in rows:
         row['areas'] = SITE_AREAS.get(row['name'], [row['name'] + ' · contracted areas'])
-    return {**contract, 'sites': rows, 'invoice': invoice}
+    return {**contract, 'sites': rows, 'invoice': invoice, 'improvements':weekly.active(db,CONTRACT)}
 
 
 def mutate(db, data):
@@ -57,6 +57,8 @@ def mutate(db, data):
             raise ValueError('Enter a whole area between 1 and 2,000 m².')
         if contract['extra_sqm'] == sqm:
             return
+        if 'surveys_changed' in weekly.active(db,CONTRACT) and data.get('floors_checked') is not True:
+            raise ValueError('Confirm the additional floors have been measured.')
         if any(r['job'] for r in rows):
             raise ValueError('An accepted scope is locked.')
         riverside = next(r for r in rows if r['name'] == 'Riverside Works')
@@ -90,6 +92,8 @@ def mutate(db, data):
             note = data.get('note', 'Supervisor confirmed completion.')
             if not isinstance(note, str) or len(note.strip()) > 1000:
                 raise ValueError('Use a client note of up to 1,000 characters.')
+            if 'handovers_blank_note' in weekly.active(db,CONTRACT) and not data.get('note','').strip():
+                raise ValueError('Add a client readiness note before publishing.')
             scope = SITE_AREAS.get(r['name'], [r['name'] + ' · contracted areas'])
             areas = json.dumps([{'name': name, 'complete': True} for name in scope])
             version = db.execute('select coalesce(max(version),0) v from handover_draft where work_order_id=%s',(r['job'],)).fetchone()['v']
@@ -132,7 +136,7 @@ class Console(BaseHTTPRequestHandler):
         self.transaction(None)
 
     def do_POST(self):
-        if self.path != '/api/contract' or self.headers.get('Host') != HOST or self.headers.get('Origin') != 'http://' + HOST:
+        if self.path not in ('/api/contract','/api/weekly/approve') or self.headers.get('Host') != HOST or self.headers.get('Origin') != 'http://' + HOST:
             return self.reply(403, {})
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, {})
@@ -145,6 +149,17 @@ class Console(BaseHTTPRequestHandler):
                 raise ValueError()
         except (ValueError, UnicodeError):
             return self.reply(400, {'error': 'Invalid request.'})
+        if self.path == '/api/weekly/approve':
+            try:
+                with psycopg.connect(row_factory=dict_row) as db:
+                    principal(db,STAFF)
+                    weekly.approve(db,CONTRACT,data.get('source'),data.get('week'))
+                    result = weekly.dashboard(db,CONTRACT)
+                return self.reply(200,result)
+            except ValueError as error:
+                return self.reply(409,{'error':str(error)})
+            except psycopg.Error:
+                return self.reply(503,{'error':'Could not confirm approval. Refresh before retrying.'})
         self.transaction(data)
 
     def transaction(self, data):
@@ -156,7 +171,7 @@ class Console(BaseHTTPRequestHandler):
                     conflict = mutate(db, data)
                 else:
                     conflict = None
-                result = state(db) if not conflict else {'error':conflict}
+                result = state(db) if not conflict else {'error':conflict, 'review_latest': 'quotes_stale' in weekly.active(db,CONTRACT)}
         except ValueError as error:
             return self.reply(409, {'error': str(error)})
         except psycopg.Error as error:

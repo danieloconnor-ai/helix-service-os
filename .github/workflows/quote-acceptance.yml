@@ -24,6 +24,10 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/quote_acceptance.sql
           psql -X -v ON_ERROR_STOP=1 -f db/002_handover.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/handover.sql
+          psql -X -v ON_ERROR_STOP=1 -f db/003_pricing.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/pricing.sql
+          psql -X -v ON_ERROR_STOP=1 -f db/004_invoice.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/invoice.sql
       - name: Concurrent acceptance by 24 independent sessions
         shell: bash
         run: |

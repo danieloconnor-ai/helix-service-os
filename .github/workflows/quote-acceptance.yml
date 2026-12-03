@@ -1,0 +1,42 @@
+name: Quote acceptance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: fixture
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migration and verify acceptance outcomes
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f db/001_quote_acceptance.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/quote_acceptance.sql
+      - name: Concurrent acceptance by 24 independent sessions
+        shell: bash
+        run: |
+          set -euo pipefail
+          site=00000000-0000-0000-0000-000000000001
+          psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO site(id,name) VALUES ('$site','Fixture'); INSERT INTO site_member VALUES ('$site','staff','staff'),('$site','customer','customer');"
+          revision=$(PGOPTIONS='-c app.principal=staff' psql -XAtq -v ON_ERROR_STOP=1 -c "SELECT create_revision('$site',25000)")
+          export site revision
+          export PGOPTIONS='-c app.principal=customer'
+          accept_one() {
+            psql -XAtq -v ON_ERROR_STOP=1 -c "SELECT r_outcome,r_work_order_id FROM accept_quote('$site','$revision',25000,'parallel-$1')" > "$RUNNER_TEMP/result-$1"
+          }
+          export -f accept_one
+          seq 24 | xargs -P 12 -I @ bash -ec 'accept_one "$1"' _ @
+          test "$(cut -d '|' -f2 "$RUNNER_TEMP"/result-* | sort -u | wc -l)" -eq 1
+          test "$(grep -h '^accepted|' "$RUNNER_TEMP"/result-* | wc -l)" -eq 1
+          test "$(grep -h '^already_accepted|' "$RUNNER_TEMP"/result-* | wc -l)" -eq 23
+          test "$(psql -XAtqc 'SELECT count(*) FROM work_order')" -eq 1

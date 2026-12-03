@@ -65,8 +65,18 @@ def mutate(db, data):
         db.execute('insert into survey_change(revision_id,extra_sqm) select create_revision(%s,gross_pence),%s from helix_quote_amounts(126500,%s,4250,2000)', (riverside['id'], sqm, sqm))
         db.execute('update service_contract set extra_sqm=%s where id=%s', (sqm, CONTRACT))
     elif action == 'accept':
-        if contract['extra_sqm'] is None or data.get('revisions') != [str(r['revision']) for r in rows]:
+        submitted = data.get('revisions')
+        if contract['extra_sqm'] is None or not isinstance(submitted,list) or len(submitted)!=len(rows):
             raise ValueError('Review the current measured quote before accepting.')
+        if submitted != [str(r['revision']) for r in rows]:
+            principal(db, BUYER)
+            for site, prior in zip(rows,submitted):
+                if not isinstance(prior,str) or prior==str(site['revision']):
+                    continue
+                revision = db.execute('select id,total_pence from quote_revision where site_id=%s and id::text=%s',(site['id'],prior)).fetchone()
+                if revision:
+                    db.execute('select * from accept_quote(%s,%s,%s,%s)',(site['id'],revision['id'],revision['total_pence'],'stale-review-'+prior))
+            return 'Review the current measured quote before accepting.'
         principal(db, BUYER)
         for r in rows:
             result = db.execute('select * from accept_quote(%s,%s,%s,%s)', (r['id'], r['revision'], r['total_pence'], str(r['revision']))).fetchone()
@@ -143,8 +153,10 @@ class Console(BaseHTTPRequestHandler):
                 db.execute('set transaction isolation level repeatable read' if data is None else 'set transaction isolation level read committed')
                 principal(db, STAFF)
                 if data is not None:
-                    mutate(db, data)
-                result = state(db)
+                    conflict = mutate(db, data)
+                else:
+                    conflict = None
+                result = state(db) if not conflict else {'error':conflict}
         except ValueError as error:
             return self.reply(409, {'error': str(error)})
         except psycopg.Error as error:
@@ -152,7 +164,7 @@ class Console(BaseHTTPRequestHandler):
                 return self.reply(409, {'error': 'All three current site handovers must be complete.'})
             self.log_error('Database request failed: %s', error.sqlstate)
             return self.reply(503, {'error': 'Database unavailable. Retry after refreshing the contract.'})
-        self.reply(200, result)
+        self.reply(409 if conflict else 200, result)
 
 
 def client_invoice_pack(db):

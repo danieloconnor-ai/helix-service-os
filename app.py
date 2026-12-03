@@ -1,0 +1,132 @@
+"""Loopback-only, single-operator demonstration on a fictional PostgreSQL dataset."""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import psycopg
+from psycopg.rows import dict_row
+
+CONTRACT = '00000000-0000-0000-0000-00000000c001'
+STAFF = 'demo-supervisor'
+BUYER = 'demo-buyer'
+HOST = '127.0.0.1:8765'
+
+
+def principal(db, name):
+    db.execute("select set_config('app.principal', %s, true)", (name,))
+
+
+def sites(db):
+    return db.execute('''select s.id, s.name, q.id revision, q.total_pence, w.id job,
+        coalesce((select bool_and((area->>'complete')::boolean) from
+          (select areas from handover_snapshot where work_order_id=w.id order by version desc limit 1) last,
+          lateral jsonb_array_elements(last.areas) area), false) as complete
+        from contract_site cs join site s on s.id=cs.site_id
+        join quote_revision q on q.id=s.current_revision_id
+        left join work_order w on w.revision_id=q.id
+        where cs.contract_id=%s order by s.name''', (CONTRACT,)).fetchall()
+
+
+def state(db):
+    contract = db.execute('select name, extra_sqm from service_contract where id=%s', (CONTRACT,)).fetchone()
+    invoice = db.execute('select id,total_pence,lines from contract_invoice where contract_id=%s', (CONTRACT,)).fetchone()
+    return {**contract, 'sites': sites(db), 'invoice': invoice}
+
+
+def mutate(db, data):
+    action = data.get('action')
+    contract = db.execute('select extra_sqm from service_contract where id=%s for update', (CONTRACT,)).fetchone()
+    rows = sites(db)
+    if action == 'measure':
+        sqm = data.get('sqm')
+        if type(sqm) is not int or not 1 <= sqm <= 2000:
+            raise ValueError('Enter a whole area between 1 and 2,000 m².')
+        if contract['extra_sqm'] == sqm:
+            return
+        if any(r['job'] for r in rows):
+            raise ValueError('An accepted scope is locked.')
+        riverside = next(r for r in rows if r['name'] == 'Riverside Works')
+        if str(riverside['revision']) != data.get('revision'):
+            raise ValueError('The scope has changed. Refresh before revising it.')
+        db.execute('select create_revision(%s,gross_pence) from helix_quote_amounts(126500,%s,4250,2000)', (riverside['id'], sqm))
+        db.execute('update service_contract set extra_sqm=%s where id=%s', (sqm, CONTRACT))
+    elif action == 'accept':
+        if contract['extra_sqm'] is None or data.get('revisions') != [str(r['revision']) for r in rows]:
+            raise ValueError('Review the current measured quote before accepting.')
+        principal(db, BUYER)
+        for r in rows:
+            result = db.execute('select * from accept_quote(%s,%s,%s,%s)', (r['id'], r['revision'], r['total_pence'], str(r['revision']))).fetchone()
+            if not result['r_work_order_id']:
+                raise ValueError('The quote changed before acceptance.')
+    elif action == 'publish':
+        r = next((r for r in rows if str(r['id']) == data.get('site')), None)
+        if not r or not r['job']:
+            raise ValueError('Select an accepted site.')
+        if not r['complete']:
+            areas = json.dumps([{'name': r['name'] + ' · contracted areas', 'complete': True}])
+            version = db.execute('select coalesce(max(version),0) v from handover_draft where work_order_id=%s',(r['job'],)).fetchone()['v']
+            db.execute('select handover_save(%s,%s,%s::jsonb,%s)',(r['job'],version,areas,'Supervisor confirmed completion.'))
+            db.execute('select * from handover_publish(%s,%s)',(r['job'],version+1))
+    elif action == 'invoice':
+        db.execute('select draft_contract_invoice(%s)', (CONTRACT,))
+    else:
+        raise ValueError('Unknown contract action.')
+
+
+class Console(BaseHTTPRequestHandler):
+    def reply(self, code, body, kind='application/json'):
+        payload = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        if self.headers.get('Host') != HOST:
+            return self.reply(403, {})
+        path = urlsplit(self.path).path
+        if path == '/':
+            return self.reply(200, Path(__file__).with_name('docs').joinpath('index.html').read_bytes(), 'text/html; charset=utf-8')
+        if path != '/api/contract':
+            return self.reply(404, {})
+        self.transaction(None)
+
+    def do_POST(self):
+        if self.path != '/api/contract' or self.headers.get('Host') != HOST or self.headers.get('Origin') != 'http://' + HOST:
+            return self.reply(403, {})
+        if self.headers.get_content_type() != 'application/json':
+            return self.reply(415, {})
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 4096:
+                return self.reply(413, {})
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            return self.reply(400, {'error': 'Invalid request.'})
+        self.transaction(data)
+
+    def transaction(self, data):
+        try:
+            with psycopg.connect(row_factory=dict_row) as db:
+                db.execute('set transaction isolation level repeatable read' if data is None else 'set transaction isolation level read committed')
+                principal(db, STAFF)
+                if data is not None:
+                    mutate(db, data)
+                result = state(db)
+        except ValueError as error:
+            return self.reply(409, {'error': str(error)})
+        except psycopg.Error as error:
+            if error.sqlstate in ('P0001','P0409','55000','23514','22023','42501'):
+                return self.reply(409, {'error': 'All three current site handovers must be complete.'})
+            self.log_error('Database request failed: %s', error.sqlstate)
+            return self.reply(503, {'error': 'Database unavailable. Retry after refreshing the contract.'})
+        self.reply(200, result)
+
+
+if __name__ == '__main__':
+    ThreadingHTTPServer(('127.0.0.1', 8765), Console).serve_forever()

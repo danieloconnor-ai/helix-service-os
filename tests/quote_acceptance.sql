@@ -53,3 +53,26 @@ begin
  raise notice 'ALL REGRESSION CHECKS PASSED';
 end $$;
 rollback;
+
+begin;
+do $$
+declare s uuid; other_site uuid; old_quote uuid; new_quote uuid; other_quote uuid; result record;
+begin
+ insert into site(name) values ('Alder') returning id into s;
+ insert into site(name) values ('Birch') returning id into other_site;
+ insert into site_member values (s,'office','staff'),(other_site,'office','staff'),(s,'buyer','customer');
+ perform set_config('app.principal','office',true);
+ old_quote := create_revision(s,10000);
+ other_quote := create_revision(other_site,30000);
+ new_quote := create_revision(s,12000);
+ if (select current_revision_id from site where id=other_site) is distinct from other_quote then raise exception 'Adjacent site changed'; end if;
+ perform set_config('app.principal','buyer',true);
+ select * into result from accept_quote(s,old_quote,10000,'original-copy');
+ if result.r_outcome is distinct from 'held_stale' or result.r_work_order_id is not null then raise exception 'Stale copy booked'; end if;
+ begin perform * from accept_quote(other_site,other_quote,30000,'other-site'); raise exception 'Unassigned site accepted'; exception when insufficient_privilege then null; end;
+ select * into result from accept_quote(s,new_quote,12000,'current-copy');
+ if result.r_outcome is distinct from 'accepted' then raise exception 'Current copy failed'; end if;
+ select * into result from accept_quote(s,old_quote,10000,'original-copy');
+ if result.r_outcome is distinct from 'held_stale' or not result.r_replay or result.r_work_order_id is not null then raise exception 'Held replay changed'; end if;
+end $$;
+rollback;

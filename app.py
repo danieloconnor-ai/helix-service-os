@@ -1,5 +1,6 @@
 """Loopback-only, single-operator demonstration on a fictional PostgreSQL dataset."""
 import json
+from threading import Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,6 +12,12 @@ CONTRACT = '00000000-0000-0000-0000-00000000c001'
 STAFF = 'demo-supervisor'
 BUYER = 'demo-buyer'
 HOST = '127.0.0.1:8765'
+# The contracted areas in the fictional London Estates fixture.
+SITE_AREAS = {
+    'Riverside Works': ['Reception', 'First-floor corridor', 'Additional floor'],
+    'Northgate Court': ['Entrance lobby', 'Communal stairs'],
+    'Canal Yard': ['Main office', 'Meeting room'],
+}
 
 
 def principal(db, name):
@@ -33,7 +40,10 @@ def sites(db):
 def state(db):
     contract = db.execute('select name, extra_sqm from service_contract where id=%s', (CONTRACT,)).fetchone()
     invoice = db.execute('select id,total_pence,lines from contract_invoice where contract_id=%s', (CONTRACT,)).fetchone()
-    return {**contract, 'sites': sites(db), 'invoice': invoice}
+    rows = sites(db)
+    for row in rows:
+        row['areas'] = SITE_AREAS.get(row['name'], [row['name'] + ' · contracted areas'])
+    return {**contract, 'sites': rows, 'invoice': invoice}
 
 
 def mutate(db, data):
@@ -66,9 +76,13 @@ def mutate(db, data):
         if not r or not r['job']:
             raise ValueError('Select an accepted site.')
         if not r['complete']:
-            areas = json.dumps([{'name': r['name'] + ' · contracted areas', 'complete': True}])
+            note = data.get('note', 'Supervisor confirmed completion.')
+            if not isinstance(note, str) or len(note.strip()) > 1000:
+                raise ValueError('Use a client note of up to 1,000 characters.')
+            scope = SITE_AREAS.get(r['name'], [r['name'] + ' · contracted areas'])
+            areas = json.dumps([{'name': name, 'complete': True} for name in scope])
             version = db.execute('select coalesce(max(version),0) v from handover_draft where work_order_id=%s',(r['job'],)).fetchone()['v']
-            db.execute('select handover_save(%s,%s,%s::jsonb,%s)',(r['job'],version,areas,'Supervisor confirmed completion.'))
+            db.execute('select handover_save(%s,%s,%s::jsonb,%s)',(r['job'],version,areas,note.strip()))
             db.execute('select * from handover_publish(%s,%s)',(r['job'],version+1))
     elif action == 'invoice':
         db.execute('select draft_contract_invoice(%s)', (CONTRACT,))
@@ -130,5 +144,38 @@ class Console(BaseHTTPRequestHandler):
         self.reply(200, result)
 
 
+class ClientView(BaseHTTPRequestHandler):
+    reply = Console.reply
+
+    def do_GET(self):
+        if self.headers.get('Host') != '127.0.0.1:8766':
+            return self.reply(403, {})
+        if self.path == '/':
+            return self.reply(200, Path(__file__).with_name('docs').joinpath('client.html').read_bytes(), 'text/html; charset=utf-8')
+        if self.path != '/api/handovers':
+            return self.reply(404, {})
+        try:
+            with psycopg.connect(row_factory=dict_row) as db:
+                db.execute('set transaction isolation level repeatable read read only')
+                principal(db, BUYER)
+                members = db.execute('''select s.name, w.id job from contract_site c
+                    join site s on s.id=c.site_id join site_member m on m.site_id=s.id
+                    left join work_order w on w.site_id=s.id and w.revision_id=s.current_revision_id
+                    where c.contract_id=%s and m.principal=app_principal() and m.role='customer'
+                    order by s.name''', (CONTRACT,)).fetchall()
+                reports = []
+                for site in members:
+                    if site['job']:
+                        report = db.execute('''select r_note note, r_areas areas, r_published_at published
+                            from handover_read(%s)''', (site['job'],)).fetchone()
+                        if report:
+                            reports.append({'site':site['name'], **report})
+            self.reply(200, {'site_count':len(members), 'reports':sorted(reports, key=lambda item:item['published'], reverse=True)})
+        except psycopg.Error:
+            self.reply(503, {'error':'Updates temporarily unavailable.'})
+
+
 if __name__ == '__main__':
+    client = ThreadingHTTPServer(('127.0.0.1', 8766), ClientView)
+    Thread(target=client.serve_forever, daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1', 8765), Console).serve_forever()

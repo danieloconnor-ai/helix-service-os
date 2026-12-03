@@ -19,6 +19,8 @@ def principal(db, name):
 
 def sites(db):
     return db.execute('''select s.id, s.name, q.id revision, q.total_pence, w.id job,
+        (select first_quote.total_pence from quote_revision first_quote
+         where first_quote.site_id=s.id order by first_quote.revision limit 1) as original_pence,
         coalesce((select bool_and((area->>'complete')::boolean) from
           (select areas from handover_snapshot where work_order_id=w.id order by version desc limit 1) last,
           lateral jsonb_array_elements(last.areas) area), false) as complete

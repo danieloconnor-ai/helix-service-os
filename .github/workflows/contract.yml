@@ -25,7 +25,25 @@ jobs:
           for migration in db/*.sql; do psql -X -v ON_ERROR_STOP=1 -f "$migration"; done
           psql -X -v ON_ERROR_STOP=1 -f fixtures/contract.sql
           python app.py > "$RUNNER_TEMP/console.log" 2>&1 &
-          trap 'cat "$RUNNER_TEMP/console.log"' EXIT
+          api_pid=$!
+          trap 'kill "$api_pid"; cat "$RUNNER_TEMP/console.log"' EXIT
           curl -fsS --retry 12 --retry-all-errors --retry-delay 1 http://127.0.0.1:8765/api/contract >/dev/null
           python tests/contract_http.py
           test "$(psql -XAtqc 'select count(*) from contract_invoice')" = 1
+      - name: Drive the browser against a fresh database
+        env:
+          PGDATABASE: helix_browser
+        run: |
+          set -euo pipefail
+          createdb helix_browser
+          for migration in db/*.sql; do psql -X -v ON_ERROR_STOP=1 -f "$migration"; done
+          psql -X -v ON_ERROR_STOP=1 -f fixtures/contract.sql
+          python -m pip install playwright
+          python app.py > "$RUNNER_TEMP/browser-console.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/browser-console.log"' EXIT
+          curl -fsS --retry 12 --retry-all-errors --retry-delay 1 http://127.0.0.1:8765/api/contract >/dev/null
+          python tests/contract_browser.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: console-previews
+          path: preview/*.png

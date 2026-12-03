@@ -15,6 +15,15 @@ with sync_playwright() as p:
     expect(button).to_be_focused()
     page.screenshot(path=out/'mobile-survey.png')
     button.press('Enter')
+    review = page.locator('#comparison')
+    expect(review.locator('dd')).to_have_text(['£4,866.00','£5,100.00','£9,966.00'])
+    page.reload()
+    expect(review).to_be_visible()
+    for width,height,name in [(390,844,'mobile'),(1440,960,'desktop')]:
+        page.set_viewport_size({'width':width,'height':height})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=out/(name+'-quote.png'), full_page=True)
+    page.set_viewport_size({'width':390,'height':844})
     page.get_by_role('button',name='Accept £9,966.00').click()
     for site in ['Riverside Works','Northgate Court','Canal Yard']:
         page.get_by_label('Completed site').select_option(label=site)

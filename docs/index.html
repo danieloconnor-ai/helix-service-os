@@ -44,20 +44,22 @@ function draw(state){
  el('client').replaceChildren(...(done.length?done.map(s=>node('li',s.name+' · Completed')):[node('li','Awaiting the first published handover.')]));
  el('form').hidden=!!invoice;el('fields').replaceChildren();action=!measured?'measure':!booked?'accept':open.length?'publish':'invoice';
  if(action==='measure'||action==='publish'){const label=node('label',action==='measure'?'Additional floor area (m²)':'Completed site');label.htmlFor='value';let field=document.createElement(action==='measure'?'input':'select');field.id='value';if(action==='measure'){field.type='number';field.min=1;field.max=2000;field.required=true;field.inputMode='numeric';}else for(const s of open){const o=node('option',s.name);o.value=s.id;field.append(o);}el('fields').append(label,field);
+ if(action==='measure'&&state.improvements.includes('surveys_changed')){const check=document.createElement('input');check.id='floorsChecked';check.type='checkbox';check.required=true;check.style.cssText='width:auto;min-height:0;margin-right:8px';const confirm=node('label','All additional floors have been measured');confirm.prepend(check);el('fields').append(confirm);}
  if(action==='publish'){
    const sheet=node('div','','handover-sheet'), title=node('strong','Areas to sign off'), list=node('ul','');
    const noteLabel=node('label','Client note (optional)'), note=document.createElement('textarea');
+   if(state.improvements.includes('handovers_blank_note')){note.required=true;noteLabel.textContent='Client readiness note (required)';note.placeholder='Which areas are ready for use?';}
    note.id='clientNote';note.rows=2;note.maxLength=1000;noteLabel.htmlFor=note.id;
    const notes=new Map();let selected=field.value;
    function showAreas(){const site=open.find(s=>s.id===field.value);list.replaceChildren(...site.areas.map(area=>node('li',area)));}
    field.addEventListener('change',()=>{notes.set(selected,note.value);selected=field.value;note.value=notes.get(selected)||'';showAreas();});
-   showAreas();sheet.append(title,list,noteLabel,note);el('fields').append(sheet);
+   showAreas();sheet.append(title,list);if(state.improvements.includes('handovers_partial'))sheet.append(node('p','If work remains, record the next visit in the handover note before signing off.','body'));sheet.append(noteLabel,note);el('fields').append(sheet);
  }
  }
  el('submit').textContent={measure:'Save revised quote',accept:'Accept '+money(sum),publish:'Publish handover',invoice:'Create invoice draft'}[action];el('submit').style.marginTop='12px';
 }
 async function load(){const r=await fetch('/api/contract',{cache:'no-store'});if(!r.ok)throw Error('Could not load contract');draw(await r.json());}
-el('form').onsubmit=async event=>{event.preventDefault();const button=el('submit');if(button.disabled)return;button.disabled=true;el('feedback').textContent='Saving…';const payload={action};if(action==='measure'){payload.sqm=el('value').valueAsNumber;payload.revision=contract.sites.find(s=>s.name==='Riverside Works').revision;}if(action==='accept')payload.revisions=contract.sites.map(s=>s.revision);if(action==='publish'){payload.site=el('value').value;payload.note=el('clientNote').value;}
- try{const r=await fetch('/api/contract',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const result=await r.json();if(!r.ok)throw Error(result.error||'Could not save. Refresh to check the contract.');draw(result);el('feedback').textContent='Saved to the contract.';el('next').focus();}catch(error){el('feedback').textContent=error.message;}finally{button.disabled=false;}};
+el('form').onsubmit=async event=>{event.preventDefault();const button=el('submit');if(button.disabled)return;button.disabled=true;el('feedback').textContent='Saving…';const payload={action};if(action==='measure'){payload.sqm=el('value').valueAsNumber;payload.floors_checked=el('floorsChecked')?.checked===true;payload.revision=contract.sites.find(s=>s.name==='Riverside Works').revision;}if(action==='accept')payload.revisions=contract.sites.map(s=>s.revision);if(action==='publish'){payload.site=el('value').value;payload.note=el('clientNote').value;}
+ try{const r=await fetch('/api/contract',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const result=await r.json();if(!r.ok&&result.review_latest){await load();el('feedback').textContent='The quote changed. Review the latest figures before accepting.';el('next').focus();return;}if(!r.ok)throw Error(result.error||'Could not save. Refresh to check the contract.');draw(result);el('feedback').textContent='Saved to the contract.';el('next').focus();}catch(error){el('feedback').textContent=error.message;}finally{button.disabled=false;}};
 load().catch(()=>{el('heading').textContent='Contract unavailable';el('description').textContent='Open the console through the running HELIX service and refresh.';});
 </script></body></html>

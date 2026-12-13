@@ -14,3 +14,5 @@ Sign off the last of three sites, then open the client’s invoice draft to see 
 You’ve finished when you can trace a charge to its site and explain what the new readiness note tells the client.
 
 The [public interface source](interface/) contains the three hand-authored files for this release. The [immutable deployed bundle](https://599279da.helix-service-os-demo.pages.dev/) also includes the PostgreSQL browser engine, fictional SQL fixture and artwork.
+
+The [invoice replay check](tests/invoice_replay.sql) runs after the published `contract.sql` fixture in a fresh PostgreSQL-compatible database. It checks an unsigned contract, reconciles all three charges and repeats invoice creation. The check rolls back its changes.

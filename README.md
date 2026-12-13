@@ -1,5 +1,5 @@
 # helix-service-os
-A commercial contractor’s operating system. Follow a change of scope from survey and quote through site handover and invoice draft. Fictional portfolio project.
+A commercial contractor’s operating system. Follow a three-site contract from supervisor sign-off to the client’s invoice and weekly handover review. Fictional portfolio project.
 
 ## [Try the live HELIX Service OS demo](https://helix-service-os-demo.pages.dev/)
 
@@ -12,3 +12,5 @@ Sign off the last of three sites, then open the client’s invoice draft to see 
 3. In Weekly review, approve the readiness-note change. Run the simulated following week and compare the handovers.
 
 You’ve finished when you can trace a charge to its site and explain what the new readiness note tells the client.
+
+The [public interface source](interface/) contains the three hand-authored files for this release. The [immutable deployed bundle](https://599279da.helix-service-os-demo.pages.dev/) also includes the PostgreSQL browser engine, fictional SQL fixture and artwork.
